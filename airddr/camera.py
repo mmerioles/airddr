@@ -42,6 +42,12 @@ class Camera:
         height = int(self._capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
         return f"{width}x{height} at {self._capture.get(cv2.CAP_PROP_FPS):.0f} fps"
 
+    def aspect(self) -> float:
+        """Image width over height."""
+        return self._capture.get(cv2.CAP_PROP_FRAME_WIDTH) / self._capture.get(
+            cv2.CAP_PROP_FRAME_HEIGHT
+        )
+
     def _read_forever(self) -> None:
         while self._running:
             ok, frame = self._capture.read()

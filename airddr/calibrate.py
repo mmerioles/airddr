@@ -12,7 +12,7 @@ READY_SECONDS = 4.0
 HOLD_SECONDS = 1.0
 MINIMUM_SAMPLES = 5
 MINIMUM_STEP_DISTANCE = 0.03  # of the image; closer than this is still the centre
-MAXIMUM_FIT_ERROR = 0.25  # of the pad's width; more means the centre is not where the arrows cross
+MAXIMUM_FIT_ERROR = 0.35  # of the pad's width; more means the spots are not a cross on a floor
 
 PROMPTS = {
     "center": "Stand on the centre",
@@ -26,6 +26,7 @@ PROMPTS = {
 @dataclass
 class Session:
     step_started: float
+    aspect: float  # image width over height
     step_index: int = 0
     samples: list[tuple[Point, Point]] = field(default_factory=list)
     image_points: dict[str, Point] = field(default_factory=dict)
@@ -90,4 +91,4 @@ def finished(session: Session) -> bool:
 
 
 def result(session: Session) -> Calibration:
-    return Calibration(image_points=dict(session.image_points))
+    return Calibration(image_points=dict(session.image_points), aspect=session.aspect)

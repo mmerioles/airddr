@@ -17,6 +17,7 @@ from airddr.keys import send_changes
 from airddr.pose import BONES, Skeleton, feet_of, find_skeleton, foot_visibility, open_landmarker
 from airddr.zones import (
     ARROWS,
+    PAD_EDGE,
     PAD_POSITION,
     Feet,
     arrows_down,
@@ -81,6 +82,14 @@ def draw_floor(
             cv2.fillPoly(overlay, [corners], GREEN)
         cv2.polylines(image, [corners], True, GREY if name == "center" else WHITE, 2)
     cv2.addWeighted(overlay, 0.4, image, 0.6, 0, image)
+    outline = numpy.array(
+        [
+            to_pixels(project(pad_to_image, (across * PAD_EDGE, along * PAD_EDGE)), image)
+            for across, along in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        ],
+        numpy.int32,
+    )
+    cv2.polylines(image, [outline], True, GREY, 1)
 
 
 def draw_skeleton(image: numpy.ndarray, skeleton: Skeleton | None, feet: Feet) -> None:
@@ -154,7 +163,7 @@ def main() -> None:
         pad_to_image = image_from_pad(load_calibration(CALIBRATION_PATH))
     session = None
     if pad_to_image is None:
-        session = calibrate.Session(step_started=time.monotonic())
+        session = calibrate.Session(step_started=time.monotonic(), aspect=camera.aspect())
         say(calibrate.PROMPTS["center"])
 
     held: frozenset[str] = frozenset()
@@ -224,7 +233,7 @@ def main() -> None:
             if pressed == ord("p"):
                 paused = not paused
             if pressed == ord("c"):
-                session = calibrate.Session(step_started=now)
+                session = calibrate.Session(step_started=now, aspect=camera.aspect())
                 say(calibrate.PROMPTS["center"])
             if pressed == ord("["):
                 enter = max(0.3, enter - 0.05)

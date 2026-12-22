@@ -1,3 +1,4 @@
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,8 @@ from airddr.zones import (
     Calibration,
     arrows_down,
     fit_error,
+    fit_view,
+    floor_view,
     image_from_pad,
     load_calibration,
     panel_corners,
@@ -16,9 +19,13 @@ from airddr.zones import (
     save_calibration,
 )
 
-# A camera off to one side looking down at the floor: skewed, and far panels look smaller.
-CAMERA = numpy.array([[0.15, 0.04, 0.5], [0.02, 0.08, 0.75], [0.0, 0.25, 1.0]])
-PAD = Calibration({name: project(CAMERA, position) for name, position in PAD_POSITION.items()})
+# A camera looking 30 degrees down at a pad that is off to one side and turned a little.
+VIEW = (math.radians(30), 0.15, 0.5, 4.0, 7.0)
+ASPECT = 4 / 3
+CAMERA = floor_view(*VIEW, ASPECT)
+PAD = Calibration(
+    {name: project(CAMERA, position) for name, position in PAD_POSITION.items()}, ASPECT
+)
 PAD_FROM_IMAGE = numpy.linalg.inv(image_from_pad(PAD))
 NOTHING = frozenset()
 
@@ -63,12 +70,29 @@ class ArrowsDownTest(unittest.TestCase):
 
 
 class FitTest(unittest.TestCase):
-    def test_a_flat_pad_fits_exactly(self):
-        self.assertLess(fit_error(PAD), 1e-6)
+    def test_recovers_the_camera_tilt_and_pad_placement(self):
+        for fitted, true in zip(fit_view(PAD), VIEW):
+            self.assertAlmostEqual(fitted, true, places=3)
 
-    def test_a_spot_in_the_wrong_place_does_not_fit(self):
-        bent = Calibration({**PAD.image_points, "up": PAD.image_points["left"]})
-        self.assertGreater(fit_error(bent), 0.25)
+    def test_a_sloppy_step_moves_the_pad_but_keeps_it_flat_on_the_floor(self):
+        left = PAD.image_points["left"]
+        sloppy = Calibration({**PAD.image_points, "left": (left[0], left[1] - 0.03)}, ASPECT)
+        matrix = image_from_pad(sloppy)
+        # On a level floor the two side edges of the pad vanish at one horizon line.
+        horizon = [
+            numpy.cross(
+                numpy.cross(matrix @ (side, -1, 1), matrix @ (side, 1, 1)),
+                numpy.cross(matrix @ (-side, -1, 1), matrix @ (-side, 1, 1)),
+            )
+            for side in (0.5, 1.5)
+        ]
+        self.assertAlmostEqual(horizon[0][1] / horizon[0][2], horizon[1][1] / horizon[1][2])
+        self.assertLess(fit_error(sloppy), 0.35)
+
+    def test_front_and_back_swapped_does_not_fit(self):
+        points = PAD.image_points
+        swapped = Calibration({**points, "up": points["down"], "down": points["up"]}, ASPECT)
+        self.assertGreater(fit_error(swapped), 0.35)
 
 
 class PanelCornersTest(unittest.TestCase):

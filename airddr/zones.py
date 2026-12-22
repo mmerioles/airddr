@@ -5,7 +5,6 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-import cv2
 import numpy
 
 Point = tuple[float, float]
@@ -24,21 +23,107 @@ PAD_POSITION = {
 PAD_EDGE = 1.6
 
 
+# The lens is not measured: this is a typical laptop webcam, top to bottom.
+VERTICAL_FIELD_OF_VIEW_DEGREES = 45.0
+
+
 @dataclass(frozen=True)
 class Calibration:
     """Where the centre of each panel appears in the camera image (0..1 coordinates)."""
 
     image_points: dict[str, Point]
+    aspect: float  # image width over height
+
+
+def lens(aspect: float) -> numpy.ndarray:
+    """Pinhole camera matrix that lands on 0..1 image coordinates."""
+    focal = 0.5 / math.tan(math.radians(VERTICAL_FIELD_OF_VIEW_DEGREES) / 2)
+    return numpy.array([[focal / aspect, 0.0, 0.5], [0.0, focal, 0.5], [0.0, 0.0, 1.0]])
+
+
+def floor_view(
+    tilt: float, turn: float, across: float, height: float, ahead: float, aspect: float
+) -> numpy.ndarray:
+    """The map from pad coordinates to the image for a level camera looking down at a floor.
+
+    tilt: how far the camera looks down. turn: how the pad is turned on the floor.
+    across, height, ahead: where the pad's centre is from the camera, in panel spacings.
+    The camera is never rolled, so the pad always lies flat on a level floor.
+    """
+    # Camera axes are x right, y down, z forward; a dancer facing the camera has their
+    # right at -x and their front at -z.
+    pad_right = (-math.cos(turn), 0.0, math.sin(turn))
+    pad_front = (-math.sin(turn), 0.0, -math.cos(turn))
+    level = numpy.column_stack((pad_right, pad_front, (across, height, ahead)))
+    look_down = numpy.array(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, math.cos(tilt), -math.sin(tilt)],
+            [0.0, math.sin(tilt), math.cos(tilt)],
+        ]
+    )
+    return lens(aspect) @ look_down @ level
+
+
+def _misses(view: tuple, calibration: Calibration) -> numpy.ndarray:
+    """How far each calibrated spot is from where this view puts it, in image heights."""
+    matrix = floor_view(*view, calibration.aspect)
+    misses = []
+    for name, (x, y) in calibration.image_points.items():
+        fitted = project(matrix, PAD_POSITION[name])
+        misses += [(fitted[0] - x) * calibration.aspect, fitted[1] - y]
+    return numpy.array(misses)
+
+
+def _refine(view: numpy.ndarray, calibration: Calibration) -> numpy.ndarray:
+    """Levenberg-Marquardt: nudge the view until the spots stop getting closer."""
+    damping = 1e-3
+    misses = _misses(tuple(view), calibration)
+    for _ in range(100):
+        slopes = numpy.column_stack(
+            [
+                (_misses(tuple(view + nudge), calibration) - misses) / 1e-6
+                for nudge in numpy.eye(len(view)) * 1e-6
+            ]
+        )
+        normal = slopes.T @ slopes
+        step = numpy.linalg.solve(
+            normal + damping * numpy.diag(numpy.diag(normal)), -slopes.T @ misses
+        )
+        closer = _misses(tuple(view + step), calibration)
+        if closer @ closer < misses @ misses:
+            view, misses, damping = view + step, closer, damping / 3
+        else:
+            damping *= 3
+    return view
+
+
+def fit_view(calibration: Calibration) -> tuple[float, float, float, float, float]:
+    """The camera tilt and pad placement that best explain the calibrated spots."""
+    points = calibration.image_points
+    focal = lens(calibration.aspect)[1, 1]
+    sideways = (
+        (points["right"][0] - points["left"][0]) * calibration.aspect,
+        points["right"][1] - points["left"][1],
+    )
+    distance = 2 * focal / math.hypot(*sideways)
+    turn = math.atan2(-sideways[1], -sideways[0])
+    offset = (points["center"][0] - 0.5) * calibration.aspect * distance / focal
+    starts = [
+        numpy.array([tilt, turn, offset, distance * math.sin(tilt), distance * math.cos(tilt)])
+        for tilt in (0.2, 0.6, 1.0)
+    ]
+    fits = [_refine(start, calibration) for start in starts]
+    # Only a camera above the floor, looking down at it, is a real answer.
+    real = [fit for fit in fits if 0 < fit[0] < math.pi / 2 and fit[3] > 0 and fit[4] > 0]
+    if not real:
+        raise ValueError("The calibrated spots do not look like a pad on a floor.")
+    best = min(real, key=lambda fit: float(numpy.sum(_misses(tuple(fit), calibration) ** 2)))
+    return tuple(float(value) for value in best)
 
 
 def image_from_pad(calibration: Calibration) -> numpy.ndarray:
-    """The perspective map from pad coordinates to the image, fitted to the calibration."""
-    names = list(PAD_POSITION)
-    matrix, _ = cv2.findHomography(
-        numpy.array([PAD_POSITION[name] for name in names]),
-        numpy.array([calibration.image_points[name] for name in names]),
-    )
-    return matrix
+    return floor_view(*fit_view(calibration), calibration.aspect)
 
 
 def project(matrix: numpy.ndarray, point: Point) -> Point:
@@ -47,18 +132,16 @@ def project(matrix: numpy.ndarray, point: Point) -> Point:
 
 
 def fit_error(calibration: Calibration) -> float:
-    """How far the centre is from where left-right crosses front-back, as a share of the width.
-
-    Straight lines stay straight in a camera image, so on a real pad the two cross at the centre.
-    """
-    points = {name: numpy.array([*point, 1.0]) for name, point in calibration.image_points.items()}
-    crossing = numpy.cross(
-        numpy.cross(points["left"], points["right"]), numpy.cross(points["up"], points["down"])
-    )
-    if crossing[2] == 0:
+    """How far the calibrated spots are from a flat square pad, as a share of its width."""
+    try:
+        matrix = image_from_pad(calibration)
+    except ValueError:
         return math.inf
     width = math.dist(calibration.image_points["left"], calibration.image_points["right"])
-    return math.dist(crossing[:2] / crossing[2], calibration.image_points["center"]) / width
+    return max(
+        math.dist(project(matrix, PAD_POSITION[name]), point) / width
+        for name, point in calibration.image_points.items()
+    )
 
 
 def arrow_under(position: Point, held: frozenset[str], enter: float, leave: float) -> str | None:
@@ -107,9 +190,12 @@ def panel_corners(name: str, enter: float) -> list[Point]:
 
 
 def save_calibration(calibration: Calibration, path: Path) -> None:
-    path.write_text(json.dumps(calibration.image_points))
+    path.write_text(json.dumps({"aspect": calibration.aspect, "points": calibration.image_points}))
 
 
 def load_calibration(path: Path) -> Calibration:
     data = json.loads(path.read_text())
-    return Calibration(image_points={name: tuple(data[name]) for name in PAD_POSITION})
+    return Calibration(
+        image_points={name: tuple(data["points"][name]) for name in PAD_POSITION},
+        aspect=data["aspect"],
+    )

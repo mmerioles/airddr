@@ -1,11 +1,12 @@
+import math
 import unittest
 
-import numpy
-
 from airddr import calibrate
-from airddr.zones import PAD_POSITION, project
+from airddr.zones import PAD_POSITION, floor_view, project
 
-CAMERA = numpy.array([[0.15, 0.04, 0.5], [0.02, 0.08, 0.75], [0.0, 0.25, 1.0]])
+VIEW = (math.radians(30), 0.15, 0.5, 4.0, 7.0)
+ASPECT = 4 / 3
+CAMERA = floor_view(*VIEW, ASPECT)
 
 
 def standing_on(name, spread=0.3):
@@ -26,7 +27,7 @@ def run_step(session, feet, start):
 
 class CalibrateTest(unittest.TestCase):
     def test_full_run_records_where_each_panel_is(self):
-        session = calibrate.Session(step_started=0.0)
+        session = calibrate.Session(step_started=0.0, aspect=ASPECT)
         now = 0.0
         for name in calibrate.STEPS:
             message, now = run_step(session, standing_on(name), now)
@@ -38,27 +39,27 @@ class CalibrateTest(unittest.TestCase):
             self.assertAlmostEqual(point[1], expected[1], places=2)
 
     def test_nothing_is_recorded_during_the_countdown(self):
-        session = calibrate.Session(step_started=0.0)
+        session = calibrate.Session(step_started=0.0, aspect=ASPECT)
         calibrate.advance(session, 1.0, standing_on("center"))
         self.assertEqual(session.samples, [])
 
     def test_no_body_repeats_the_step(self):
-        session = calibrate.Session(step_started=0.0)
+        session = calibrate.Session(step_started=0.0, aspect=ASPECT)
         message, _ = run_step(session, (None, None), 0.0)
         self.assertIn("can't see", message)
         self.assertEqual(calibrate.step_name(session), "center")
 
     def test_staying_on_the_centre_repeats_the_step(self):
-        session = calibrate.Session(step_started=0.0)
+        session = calibrate.Session(step_started=0.0, aspect=ASPECT)
         _, now = run_step(session, standing_on("center"), 0.0)
         message, _ = run_step(session, standing_on("center"), now)
         self.assertIn("still the centre", message)
         self.assertEqual(calibrate.step_name(session), "left")
 
     def test_spots_that_are_not_a_flat_cross_start_again(self):
-        session = calibrate.Session(step_started=0.0)
+        session = calibrate.Session(step_started=0.0, aspect=ASPECT)
         now = 0.0
-        for name in ("center", "left", "down", "left", "right"):
+        for name in ("center", "left", "up", "down", "right"):  # front and back swapped
             message, now = run_step(session, standing_on(name), now)
         self.assertIn("start again", message)
         self.assertEqual(calibrate.step_name(session), "center")
