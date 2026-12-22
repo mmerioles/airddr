@@ -21,6 +21,7 @@ from airddr.zones import (
     Feet,
     arrows_down,
     load_calibration,
+    pad_corners,
     save_calibration,
 )
 
@@ -58,12 +59,21 @@ def to_pixels(point: tuple[float, float], image: numpy.ndarray) -> tuple[int, in
 
 
 def draw_zones(image: numpy.ndarray, calibration: Calibration, held: frozenset[str]) -> None:
-    """Mark where each foot rests and where it lands for each arrow."""
+    """Draw the pad on the floor: a box per arrow, filled while its key is down."""
+    overlay = image.copy()
+    for name in (None, *ARROWS):
+        corners = numpy.array(
+            [to_pixels(corner, image) for corner in pad_corners(calibration, name)], numpy.int32
+        )
+        if name in held:
+            cv2.fillPoly(overlay, [corners], GREEN)
+        cv2.polylines(image, [corners], True, GREY if name is None else WHITE, 2)
+        if name is not None:
+            label = tuple(corners.mean(axis=0).astype(int) - (18, 0))
+            cv2.putText(image, name, label, FONT, 0.5, WHITE, 1)
+    cv2.addWeighted(overlay, 0.4, image, 0.6, 0, image)
     for rest in calibration.rest:
-        cv2.drawMarker(image, to_pixels(rest, image), WHITE, cv2.MARKER_CROSS, 16, 2)
-        for name, step in calibration.arrows.items():
-            spot = to_pixels((rest[0] + step[0], rest[1] + step[1]), image)
-            cv2.circle(image, spot, 10, GREEN if name in held else GREY, 2)
+        cv2.drawMarker(image, to_pixels(rest, image), WHITE, cv2.MARKER_CROSS, 12, 1)
 
 
 def draw_feet(image: numpy.ndarray, feet: Feet) -> None:
@@ -75,19 +85,19 @@ def draw_feet(image: numpy.ndarray, feet: Feet) -> None:
 
 
 def draw_pad(image: numpy.ndarray, held: frozenset[str]) -> None:
-    """Four boxes along the bottom that light up like the arrows in the game."""
-    size, top = 70, image.shape[0] - 90
+    """Four boxes in the top right that light up like the arrows in the game."""
+    size, top = 44, 40
     for column, name in enumerate(ARROWS):
-        left = 20 + column * (size + 10)
+        left = image.shape[1] - (4 - column) * (size + 8)
         colour = GREEN if name in held else GREY
         cv2.rectangle(
             image, (left, top), (left + size, top + size), colour, -1 if name in held else 2
         )
         middle = (left + size // 2, top + size // 2)
         direction = ARROW_DIRECTION[name]
-        tail = (middle[0] - direction[0] * 20, middle[1] - direction[1] * 20)
-        head = (middle[0] + direction[0] * 20, middle[1] + direction[1] * 20)
-        cv2.arrowedLine(image, tail, head, WHITE, 4, tipLength=0.5)
+        tail = (middle[0] - direction[0] * 12, middle[1] - direction[1] * 12)
+        head = (middle[0] + direction[0] * 12, middle[1] + direction[1] * 12)
+        cv2.arrowedLine(image, tail, head, WHITE, 3, tipLength=0.5)
 
 
 def draw_calibration(image: numpy.ndarray, session: calibrate.Session, now: float) -> None:

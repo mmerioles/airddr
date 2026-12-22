@@ -53,6 +53,32 @@ def arrows_down(
     return frozenset(down)
 
 
+def pad_corners(calibration: Calibration, name: str | None) -> list[Point]:
+    """The four image corners of one panel of the pad; None is the centre panel.
+
+    The pad is a 3x3 grid seen in perspective: the arrows sit one panel away from the
+    midpoint between the resting feet, so a panel is half a step wide each way.
+    """
+    middle = (
+        (calibration.rest[0][0] + calibration.rest[1][0]) / 2,
+        (calibration.rest[0][1] + calibration.rest[1][1]) / 2,
+    )
+    arrows = calibration.arrows
+    across = (
+        (arrows["right"][0] - arrows["left"][0]) / 4,
+        (arrows["right"][1] - arrows["left"][1]) / 4,
+    )
+    along = ((arrows["up"][0] - arrows["down"][0]) / 4, (arrows["up"][1] - arrows["down"][1]) / 4)
+    step = (0.0, 0.0) if name is None else arrows[name]
+    return [
+        (
+            middle[0] + step[0] + sign_across * across[0] + sign_along * along[0],
+            middle[1] + step[1] + sign_across * across[1] + sign_along * along[1],
+        )
+        for sign_across, sign_along in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+    ]
+
+
 def save_calibration(calibration: Calibration, path: Path) -> None:
     path.write_text(json.dumps({"rest": calibration.rest, "arrows": calibration.arrows}))
 

@@ -2,7 +2,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from airddr.zones import Calibration, arrows_down, load_calibration, save_calibration
+from airddr.zones import (
+    Calibration,
+    arrows_down,
+    load_calibration,
+    pad_corners,
+    save_calibration,
+)
 
 # A camera facing the dancer: forward ("up") is lower in the image, and depth is squashed.
 PAD = Calibration(
@@ -46,6 +52,27 @@ class ArrowsDownTest(unittest.TestCase):
 
     def test_held_arrow_releases_below_leave(self):
         self.assertEqual(down(((0.4, 0.8), None), held=frozenset({"left"})), NOTHING)
+
+
+class PadCornersTest(unittest.TestCase):
+    SQUARE = Calibration(
+        rest=((0.46, 0.5), (0.54, 0.5)),
+        arrows={"left": (-0.2, 0.0), "right": (0.2, 0.0), "up": (0.0, 0.2), "down": (0.0, -0.2)},
+    )
+
+    def assert_box(self, name, left, top, right, bottom):
+        corners = pad_corners(self.SQUARE, name)
+        self.assertAlmostEqual(min(c[0] for c in corners), left)
+        self.assertAlmostEqual(min(c[1] for c in corners), top)
+        self.assertAlmostEqual(max(c[0] for c in corners), right)
+        self.assertAlmostEqual(max(c[1] for c in corners), bottom)
+
+    def test_centre_panel_sits_between_the_resting_feet(self):
+        self.assert_box(None, 0.4, 0.4, 0.6, 0.6)
+
+    def test_arrow_panels_touch_the_centre_panel(self):
+        self.assert_box("left", 0.2, 0.4, 0.4, 0.6)
+        self.assert_box("up", 0.4, 0.6, 0.6, 0.8)
 
 
 class CalibrationFileTest(unittest.TestCase):
