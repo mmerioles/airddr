@@ -8,6 +8,7 @@ from pathlib import Path
 
 import cv2
 import numpy
+from ApplicationServices import AXIsProcessTrusted
 from pynput.keyboard import Controller
 
 from airddr import calibrate
@@ -26,6 +27,11 @@ from airddr.zones import (
 MODEL_PATH = Path("models/pose_landmarker_lite.task")
 CALIBRATION_PATH = Path("calibration.json")
 WINDOW = "airddr"
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+ACCESSIBILITY_WARNING = (
+    "WARNING: this terminal has no Accessibility permission, so macOS drops the arrow keys. "
+    "Allow it in System Settings > Privacy & Security > Accessibility, then run again."
+)
 
 # How far from the centre toward an arrow a foot must be to press it (1.0 = the calibrated spot).
 DEFAULT_ENTER = 0.6
@@ -52,13 +58,12 @@ def to_pixels(point: tuple[float, float], image: numpy.ndarray) -> tuple[int, in
 
 
 def draw_zones(image: numpy.ndarray, calibration: Calibration, held: frozenset[str]) -> None:
-    center = to_pixels(calibration.center, image)
-    cv2.drawMarker(image, center, WHITE, cv2.MARKER_CROSS, 20, 2)
-    for name, point in calibration.arrows.items():
-        colour = GREEN if name in held else WHITE
-        cv2.line(image, center, to_pixels(point, image), GREY, 1)
-        cv2.circle(image, to_pixels(point, image), 14, colour, -1 if name in held else 2)
-        cv2.putText(image, name, to_pixels(point, image), cv2.FONT_HERSHEY_SIMPLEX, 0.6, colour, 2)
+    """Mark where each foot rests and where it lands for each arrow."""
+    for rest in calibration.rest:
+        cv2.drawMarker(image, to_pixels(rest, image), WHITE, cv2.MARKER_CROSS, 16, 2)
+        for name, step in calibration.arrows.items():
+            spot = to_pixels((rest[0] + step[0], rest[1] + step[1]), image)
+            cv2.circle(image, spot, 10, GREEN if name in held else GREY, 2)
 
 
 def draw_feet(image: numpy.ndarray, feet: Feet) -> None:
@@ -113,6 +118,9 @@ def main() -> None:
     print(f"camera {arguments.camera}: {camera.describe()}", flush=True)
     landmarker = open_landmarker(MODEL_PATH)
     keyboard = Controller()
+    keys_allowed = AXIsProcessTrusted()
+    if not keys_allowed:
+        print(ACCESSIBILITY_WARNING, flush=True)
 
     calibration = None
     if CALIBRATION_PATH.exists() and not arguments.calibrate:
@@ -158,6 +166,16 @@ def main() -> None:
             draw_pad(image, held)
             if session is not None:
                 draw_calibration(image, session, now)
+            if not keys_allowed:
+                cv2.putText(
+                    image,
+                    "NO ACCESSIBILITY PERMISSION: KEYS NOT SENT",
+                    (20, 115),
+                    FONT,
+                    0.6,
+                    RED,
+                    2,
+                )
             status = f"{frames_per_second:.0f} fps  {delay_ms:.0f} ms  reach {enter:.2f}"
             if paused:
                 status += "  PAUSED"

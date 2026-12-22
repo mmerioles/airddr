@@ -14,7 +14,7 @@ MINIMUM_SAMPLES = 5
 MINIMUM_STEP_DISTANCE = 0.03  # of the image; closer than this is not a step
 
 PROMPTS = {
-    "center": "Stand in the centre with both feet visible",
+    "center": "Stand in the centre with your feet a little apart",
     "left": "Step left and hold",
     "down": "Step back and hold",
     "up": "Step forward and hold",
@@ -27,7 +27,7 @@ class Session:
     step_started: float
     step_index: int = 0
     samples: list[tuple[Point, Point]] = field(default_factory=list)
-    center: Point | None = None
+    rest: tuple[Point, Point] | None = None
     arrows: dict[str, Point] = field(default_factory=dict)
 
 
@@ -48,10 +48,17 @@ def median_point(points: list[Point]) -> Point:
     return (median(p[0] for p in points), median(p[1] for p in points))
 
 
-def stepping_foot(center: Point, samples: list[tuple[Point, Point]]) -> Point:
-    """The resting place of whichever foot ended up further from the centre."""
-    feet = (median_point([s[0] for s in samples]), median_point([s[1] for s in samples]))
-    return max(feet, key=lambda foot: math.dist(foot, center))
+def largest_step(rest: tuple[Point, Point], samples: list[tuple[Point, Point]]) -> Point:
+    """How far the foot that moved most went from its own resting place."""
+    steps = [
+        (foot[0] - at_rest[0], foot[1] - at_rest[1])
+        for foot, at_rest in zip(feet_medians(samples), rest)
+    ]
+    return max(steps, key=lambda step: math.hypot(*step))
+
+
+def feet_medians(samples: list[tuple[Point, Point]]) -> tuple[Point, Point]:
+    return (median_point([s[0] for s in samples]), median_point([s[1] for s in samples]))
 
 
 def advance(session: Session, now: float, feet: Feet) -> str | None:
@@ -71,13 +78,12 @@ def advance(session: Session, now: float, feet: Feet) -> str | None:
     if len(samples) < MINIMUM_SAMPLES:
         return "I can't see both feet. " + PROMPTS[step_name(session)]
     if step_name(session) == "center":
-        left, right = median_point([s[0] for s in samples]), median_point([s[1] for s in samples])
-        session.center = ((left[0] + right[0]) / 2, (left[1] + right[1]) / 2)
+        session.rest = feet_medians(samples)
     else:
-        point = stepping_foot(session.center, samples)
-        if math.dist(point, session.center) < MINIMUM_STEP_DISTANCE:
+        step = largest_step(session.rest, samples)
+        if math.hypot(*step) < MINIMUM_STEP_DISTANCE:
             return "Step further. " + PROMPTS[step_name(session)]
-        session.arrows[step_name(session)] = point
+        session.arrows[step_name(session)] = step
     session.step_index += 1
     if finished(session):
         return "Calibrated. Arrow keys are live."
@@ -89,4 +95,4 @@ def finished(session: Session) -> bool:
 
 
 def result(session: Session) -> Calibration:
-    return Calibration(center=session.center, arrows=dict(session.arrows))
+    return Calibration(rest=session.rest, arrows=dict(session.arrows))

@@ -12,17 +12,19 @@ ARROWS = ("left", "down", "up", "right")
 
 @dataclass(frozen=True)
 class Calibration:
-    """Where the centre and each arrow sit in the camera image (0..1 coordinates)."""
+    """Where each foot rests, and how far a foot moves from rest to reach each arrow.
 
-    center: Point
+    Everything is in camera image coordinates (0..1). Arrows are displacements, not
+    places, so either foot can press any arrow by making the same move from its own rest.
+    """
+
+    rest: tuple[Point, Point]
     arrows: dict[str, Point]
 
 
-def progress_toward(foot: Point, center: Point, arrow: Point) -> float:
-    """How far the foot is from the centre (0.0) to the arrow (1.0), along that line."""
-    axis = (arrow[0] - center[0], arrow[1] - center[1])
-    offset = (foot[0] - center[0], foot[1] - center[1])
-    return (offset[0] * axis[0] + offset[1] * axis[1]) / (axis[0] ** 2 + axis[1] ** 2)
+def progress_toward(offset: Point, step: Point) -> float:
+    """How much of the calibrated step this offset from rest covers: 0.0 none, 1.0 all."""
+    return (offset[0] * step[0] + offset[1] * step[1]) / (step[0] ** 2 + step[1] ** 2)
 
 
 def arrows_down(
@@ -38,12 +40,12 @@ def arrows_down(
     needs to go down, so a foot resting on the edge of a zone does not flicker.
     """
     down = set()
-    for foot in feet:
+    for foot, rest in zip(feet, calibration.rest):
         if foot is None:
             continue
+        offset = (foot[0] - rest[0], foot[1] - rest[1])
         progress = {
-            name: progress_toward(foot, calibration.center, point)
-            for name, point in calibration.arrows.items()
+            name: progress_toward(offset, step) for name, step in calibration.arrows.items()
         }
         nearest = max(progress, key=progress.__getitem__)
         if progress[nearest] > (leave if nearest in held else enter):
@@ -52,12 +54,12 @@ def arrows_down(
 
 
 def save_calibration(calibration: Calibration, path: Path) -> None:
-    path.write_text(json.dumps({"center": calibration.center, "arrows": calibration.arrows}))
+    path.write_text(json.dumps({"rest": calibration.rest, "arrows": calibration.arrows}))
 
 
 def load_calibration(path: Path) -> Calibration:
     data = json.loads(path.read_text())
     return Calibration(
-        center=tuple(data["center"]),
+        rest=(tuple(data["rest"][0]), tuple(data["rest"][1])),
         arrows={name: tuple(data["arrows"][name]) for name in ARROWS},
     )
