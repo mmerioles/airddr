@@ -7,16 +7,24 @@ import cv2
 import numpy
 
 SECONDS_BEFORE_GIVING_UP = 5.0
+SECONDS_TO_ANSWER_PROMPT = 60.0
 
 
 class Camera:
     def __init__(self, index: int) -> None:
         self._capture = cv2.VideoCapture(index)
-        if not self._capture.isOpened():
-            raise RuntimeError(
-                f"Could not open camera {index}. Give your terminal Camera permission in "
-                "System Settings > Privacy & Security > Camera, then run again."
-            )
+        # The first open asks macOS for permission and fails at once, while the prompt
+        # is still on screen. Keep the process alive so the prompt can be answered.
+        asked_at = time.monotonic()
+        while not self._capture.isOpened():
+            if time.monotonic() - asked_at > SECONDS_TO_ANSWER_PROMPT:
+                raise RuntimeError(
+                    f"Could not open camera {index}. Give your terminal Camera permission in "
+                    "System Settings > Privacy & Security > Camera, then run again."
+                )
+            print("Waiting for camera access: click Allow on the macOS prompt.", flush=True)
+            time.sleep(2)
+            self._capture = cv2.VideoCapture(index)
         self._capture.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         self._capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         self._capture.set(cv2.CAP_PROP_FPS, 60)
