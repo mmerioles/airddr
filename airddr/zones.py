@@ -1,91 +1,115 @@
-"""Floor zones: which arrows are down for a given pair of foot positions."""
+"""The pad on the floor: where it sits in the camera image and which arrows are down."""
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
+
+import cv2
+import numpy
 
 Point = tuple[float, float]
 Feet = tuple[Point | None, Point | None]
 
 ARROWS = ("left", "down", "up", "right")
 
+# Pad coordinates: the centre is the origin and each arrow panel's centre is one unit away.
+PAD_POSITION = {
+    "center": (0.0, 0.0),
+    "left": (-1.0, 0.0),
+    "down": (0.0, -1.0),
+    "up": (0.0, 1.0),
+    "right": (1.0, 0.0),
+}
+PAD_EDGE = 1.6
+
 
 @dataclass(frozen=True)
 class Calibration:
-    """Where each foot rests, and how far a foot moves from rest to reach each arrow.
+    """Where the centre of each panel appears in the camera image (0..1 coordinates)."""
 
-    Everything is in camera image coordinates (0..1). Arrows are displacements, not
-    places, so either foot can press any arrow by making the same move from its own rest.
+    image_points: dict[str, Point]
+
+
+def image_from_pad(calibration: Calibration) -> numpy.ndarray:
+    """The perspective map from pad coordinates to the image, fitted to the calibration."""
+    names = list(PAD_POSITION)
+    matrix, _ = cv2.findHomography(
+        numpy.array([PAD_POSITION[name] for name in names]),
+        numpy.array([calibration.image_points[name] for name in names]),
+    )
+    return matrix
+
+
+def project(matrix: numpy.ndarray, point: Point) -> Point:
+    x, y, scale = matrix @ (point[0], point[1], 1.0)
+    return (float(x / scale), float(y / scale))
+
+
+def fit_error(calibration: Calibration) -> float:
+    """How far the centre is from where left-right crosses front-back, as a share of the width.
+
+    Straight lines stay straight in a camera image, so on a real pad the two cross at the centre.
     """
+    points = {name: numpy.array([*point, 1.0]) for name, point in calibration.image_points.items()}
+    crossing = numpy.cross(
+        numpy.cross(points["left"], points["right"]), numpy.cross(points["up"], points["down"])
+    )
+    if crossing[2] == 0:
+        return math.inf
+    width = math.dist(calibration.image_points["left"], calibration.image_points["right"])
+    return math.dist(crossing[:2] / crossing[2], calibration.image_points["center"]) / width
 
-    rest: tuple[Point, Point]
-    arrows: dict[str, Point]
 
+def arrow_under(position: Point, held: frozenset[str], enter: float, leave: float) -> str | None:
+    """The arrow a foot at this pad position presses, if any.
 
-def progress_toward(offset: Point, step: Point) -> float:
-    """How much of the calibrated step this offset from rest covers: 0.0 none, 1.0 all."""
-    return (offset[0] * step[0] + offset[1] * step[1]) / (step[0] ** 2 + step[1] ** 2)
+    An arrow that is already held reaches closer to the centre than one that is not,
+    so a foot resting on the edge of a panel does not flicker.
+    """
+    across, along = position
+    if abs(across) >= abs(along):
+        name, distance = ("right" if across > 0 else "left"), abs(across)
+    else:
+        name, distance = ("up" if along > 0 else "down"), abs(along)
+    return name if distance > (leave if name in held else enter) else None
 
 
 def arrows_down(
-    calibration: Calibration,
+    pad_from_image: numpy.ndarray,
     feet: Feet,
     held: frozenset[str],
     enter: float,
     leave: float,
 ) -> frozenset[str]:
-    """Each visible foot presses the arrow it has moved furthest toward.
-
-    An arrow that is already held needs less progress to stay down than a new one
-    needs to go down, so a foot resting on the edge of a zone does not flicker.
-    """
-    down = set()
-    for foot, rest in zip(feet, calibration.rest):
-        if foot is None:
-            continue
-        offset = (foot[0] - rest[0], foot[1] - rest[1])
-        progress = {
-            name: progress_toward(offset, step) for name, step in calibration.arrows.items()
-        }
-        nearest = max(progress, key=progress.__getitem__)
-        if progress[nearest] > (leave if nearest in held else enter):
-            down.add(nearest)
-    return frozenset(down)
-
-
-def pad_corners(calibration: Calibration, name: str | None) -> list[Point]:
-    """The four image corners of one panel of the pad; None is the centre panel.
-
-    The pad is a 3x3 grid seen in perspective: the arrows sit one panel away from the
-    midpoint between the resting feet, so a panel is half a step wide each way.
-    """
-    middle = (
-        (calibration.rest[0][0] + calibration.rest[1][0]) / 2,
-        (calibration.rest[0][1] + calibration.rest[1][1]) / 2,
+    """Every arrow that has a visible foot on it."""
+    arrows = (
+        arrow_under(project(pad_from_image, foot), held, enter, leave)
+        for foot in feet
+        if foot is not None
     )
-    arrows = calibration.arrows
-    across = (
-        (arrows["right"][0] - arrows["left"][0]) / 4,
-        (arrows["right"][1] - arrows["left"][1]) / 4,
-    )
-    along = ((arrows["up"][0] - arrows["down"][0]) / 4, (arrows["up"][1] - arrows["down"][1]) / 4)
-    step = (0.0, 0.0) if name is None else arrows[name]
+    return frozenset(arrow for arrow in arrows if arrow is not None)
+
+
+def panel_corners(name: str, enter: float) -> list[Point]:
+    """One panel's corners in pad coordinates; its inner edge is where the arrow triggers."""
+    if name == "center":
+        return [(-enter, -enter), (enter, -enter), (enter, enter), (-enter, enter)]
+    across, along = PAD_POSITION[name]
+    # The panel runs from the trigger edge out to the pad's edge, `enter` wide each side.
     return [
         (
-            middle[0] + step[0] + sign_across * across[0] + sign_along * along[0],
-            middle[1] + step[1] + sign_across * across[1] + sign_along * along[1],
+            across * reach + along * side,
+            along * reach + across * side,
         )
-        for sign_across, sign_along in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        for reach, side in ((enter, -enter), (PAD_EDGE, -enter), (PAD_EDGE, enter), (enter, enter))
     ]
 
 
 def save_calibration(calibration: Calibration, path: Path) -> None:
-    path.write_text(json.dumps({"rest": calibration.rest, "arrows": calibration.arrows}))
+    path.write_text(json.dumps(calibration.image_points))
 
 
 def load_calibration(path: Path) -> Calibration:
     data = json.loads(path.read_text())
-    return Calibration(
-        rest=(tuple(data["rest"][0]), tuple(data["rest"][1])),
-        arrows={name: tuple(data["arrows"][name]) for name in ARROWS},
-    )
+    return Calibration(image_points={name: tuple(data[name]) for name in PAD_POSITION})

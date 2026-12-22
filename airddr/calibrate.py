@@ -1,24 +1,25 @@
-"""Hands-free calibration: stand in the centre, then step on each arrow and hold."""
+"""Hands-free calibration: stand with both feet on the centre, then on each arrow."""
 
 import math
 from dataclasses import dataclass, field
 from statistics import median
 
-from airddr.zones import ARROWS, Calibration, Feet, Point
+from airddr.zones import ARROWS, Calibration, Feet, Point, fit_error
 
 STEPS = ("center", *ARROWS)
 FIRST_READY_SECONDS = 8.0  # time to walk from the keyboard to the floor
-READY_SECONDS = 3.0
+READY_SECONDS = 4.0
 HOLD_SECONDS = 1.0
 MINIMUM_SAMPLES = 5
-MINIMUM_STEP_DISTANCE = 0.03  # of the image; closer than this is not a step
+MINIMUM_STEP_DISTANCE = 0.03  # of the image; closer than this is still the centre
+MAXIMUM_FIT_ERROR = 0.25  # of the pad's width; more means the centre is not where the arrows cross
 
 PROMPTS = {
-    "center": "Stand in the centre with your feet a little apart",
-    "left": "Step left and hold",
-    "down": "Step back and hold",
-    "up": "Step forward and hold",
-    "right": "Step right and hold",
+    "center": "Stand on the centre",
+    "left": "Now both feet on the left arrow",
+    "down": "Now both feet on the back arrow",
+    "up": "Now both feet on the front arrow",
+    "right": "Now both feet on the right arrow",
 }
 
 
@@ -27,8 +28,7 @@ class Session:
     step_started: float
     step_index: int = 0
     samples: list[tuple[Point, Point]] = field(default_factory=list)
-    rest: tuple[Point, Point] | None = None
-    arrows: dict[str, Point] = field(default_factory=dict)
+    image_points: dict[str, Point] = field(default_factory=dict)
 
 
 def step_name(session: Session) -> str:
@@ -44,21 +44,12 @@ def seconds_until_hold(session: Session, now: float) -> float:
     return session.step_started + ready_seconds(session) - now
 
 
-def median_point(points: list[Point]) -> Point:
-    return (median(p[0] for p in points), median(p[1] for p in points))
-
-
-def largest_step(rest: tuple[Point, Point], samples: list[tuple[Point, Point]]) -> Point:
-    """How far the foot that moved most went from its own resting place."""
-    steps = [
-        (foot[0] - at_rest[0], foot[1] - at_rest[1])
-        for foot, at_rest in zip(feet_medians(samples), rest)
-    ]
-    return max(steps, key=lambda step: math.hypot(*step))
-
-
-def feet_medians(samples: list[tuple[Point, Point]]) -> tuple[Point, Point]:
-    return (median_point([s[0] for s in samples]), median_point([s[1] for s in samples]))
+def standing_point(samples: list[tuple[Point, Point]]) -> Point:
+    """The spot midway between the two feet, steadied over the hold."""
+    return (
+        median((left[0] + right[0]) / 2 for left, right in samples),
+        median((left[1] + right[1]) / 2 for left, right in samples),
+    )
 
 
 def advance(session: Session, now: float, feet: Feet) -> str | None:
@@ -75,19 +66,23 @@ def advance(session: Session, now: float, feet: Feet) -> str | None:
 
     samples, session.samples = session.samples, []
     session.step_started = now
+    name = step_name(session)
     if len(samples) < MINIMUM_SAMPLES:
-        return "I can't see both feet. " + PROMPTS[step_name(session)]
-    if step_name(session) == "center":
-        session.rest = feet_medians(samples)
-    else:
-        step = largest_step(session.rest, samples)
-        if math.hypot(*step) < MINIMUM_STEP_DISTANCE:
-            return "Step further. " + PROMPTS[step_name(session)]
-        session.arrows[step_name(session)] = step
+        return "I can't see you. " + PROMPTS[name]
+    point = standing_point(samples)
+    if name != "center" and (
+        math.dist(point, session.image_points["center"]) < MINIMUM_STEP_DISTANCE
+    ):
+        return "That is still the centre. " + PROMPTS[name]
+    session.image_points[name] = point
     session.step_index += 1
-    if finished(session):
-        return "Calibrated. Arrow keys are live."
-    return PROMPTS[step_name(session)]
+    if not finished(session):
+        return PROMPTS[step_name(session)]
+    if fit_error(result(session)) > MAXIMUM_FIT_ERROR:
+        session.step_index = 0
+        session.image_points = {}
+        return "Those spots did not line up. Let's start again. " + PROMPTS["center"]
+    return "Calibrated. Arrow keys are live."
 
 
 def finished(session: Session) -> bool:
@@ -95,4 +90,4 @@ def finished(session: Session) -> bool:
 
 
 def result(session: Session) -> Calibration:
-    return Calibration(rest=session.rest, arrows=dict(session.arrows))
+    return Calibration(image_points=dict(session.image_points))

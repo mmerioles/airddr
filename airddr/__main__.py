@@ -14,18 +14,20 @@ from pynput.keyboard import Controller
 from airddr import calibrate
 from airddr.camera import Camera
 from airddr.keys import send_changes
-from airddr.pose import find_feet, open_landmarker
+from airddr.pose import BONES, Skeleton, feet_of, find_skeleton, foot_visibility, open_landmarker
 from airddr.zones import (
     ARROWS,
-    Calibration,
+    PAD_POSITION,
     Feet,
     arrows_down,
+    image_from_pad,
     load_calibration,
-    pad_corners,
+    panel_corners,
+    project,
     save_calibration,
 )
 
-MODEL_PATH = Path("models/pose_landmarker_lite.task")
+MODEL_PATH = Path("models/pose_landmarker_full.task")
 CALIBRATION_PATH = Path("calibration.json")
 WINDOW = "airddr"
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -34,16 +36,20 @@ ACCESSIBILITY_WARNING = (
     "Allow it in System Settings > Privacy & Security > Accessibility, then run again."
 )
 
-# How far from the centre toward an arrow a foot must be to press it (1.0 = the calibrated spot).
+# How far from the centre a foot must be to press an arrow (1.0 = the middle of its panel).
 DEFAULT_ENTER = 0.6
 HYSTERESIS = 0.15
+# With no skeleton for this long the keys let go; shorter gaps keep the last known feet.
+DROPOUT_SECONDS = 0.2
+SEEN_CLEARLY = 0.5
 
-GREEN, WHITE, GREY, RED, YELLOW = (
+GREEN, WHITE, GREY, RED, YELLOW, ORANGE = (
     (80, 220, 80),
     (255, 255, 255),
     (90, 90, 90),
     (60, 60, 255),
     (0, 220, 255),
+    (0, 140, 255),
 )
 ARROW_DIRECTION = {"left": (-1, 0), "down": (0, 1), "up": (0, -1), "right": (1, 0)}
 
@@ -58,30 +64,41 @@ def to_pixels(point: tuple[float, float], image: numpy.ndarray) -> tuple[int, in
     return (int((1 - point[0]) * width), int(point[1] * height))
 
 
-def draw_zones(image: numpy.ndarray, calibration: Calibration, held: frozenset[str]) -> None:
-    """Draw the pad on the floor: a box per arrow, filled while its key is down."""
+def draw_floor(
+    image: numpy.ndarray, pad_to_image: numpy.ndarray, held: frozenset[str], enter: float
+) -> None:
+    """Draw the pad lying on the floor; a panel's inner edge is where its arrow triggers."""
     overlay = image.copy()
-    for name in (None, *ARROWS):
+    for name in PAD_POSITION:
         corners = numpy.array(
-            [to_pixels(corner, image) for corner in pad_corners(calibration, name)], numpy.int32
+            [
+                to_pixels(project(pad_to_image, corner), image)
+                for corner in panel_corners(name, enter)
+            ],
+            numpy.int32,
         )
         if name in held:
             cv2.fillPoly(overlay, [corners], GREEN)
-        cv2.polylines(image, [corners], True, GREY if name is None else WHITE, 2)
-        if name is not None:
-            label = tuple(corners.mean(axis=0).astype(int) - (18, 0))
-            cv2.putText(image, name, label, FONT, 0.5, WHITE, 1)
+        cv2.polylines(image, [corners], True, GREY if name == "center" else WHITE, 2)
     cv2.addWeighted(overlay, 0.4, image, 0.6, 0, image)
-    for rest in calibration.rest:
-        cv2.drawMarker(image, to_pixels(rest, image), WHITE, cv2.MARKER_CROSS, 12, 1)
 
 
-def draw_feet(image: numpy.ndarray, feet: Feet) -> None:
-    for foot in feet:
-        if foot is not None:
-            cv2.circle(image, to_pixels(foot, image), 8, YELLOW, -1)
-    if None in feet:
-        cv2.putText(image, "FEET NOT VISIBLE", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.0, RED, 3)
+def draw_skeleton(image: numpy.ndarray, skeleton: Skeleton | None, feet: Feet) -> None:
+    """Show what the body model sees; a foot it is guessing at is drawn orange."""
+    if skeleton is None:
+        cv2.putText(image, "NO BODY IN VIEW", (20, 80), FONT, 1.0, RED, 3)
+        return
+    for start, end in BONES:
+        cv2.line(
+            image,
+            to_pixels((skeleton[start].x, skeleton[start].y), image),
+            to_pixels((skeleton[end].x, skeleton[end].y), image),
+            GREY,
+            2,
+        )
+    for foot, visibility in zip(feet, foot_visibility(skeleton)):
+        colour = YELLOW if visibility >= SEEN_CLEARLY else ORANGE
+        cv2.circle(image, to_pixels(foot, image), 9, colour, -1)
 
 
 def draw_pad(image: numpy.ndarray, held: frozenset[str]) -> None:
@@ -132,15 +149,17 @@ def main() -> None:
     if not keys_allowed:
         print(ACCESSIBILITY_WARNING, flush=True)
 
-    calibration = None
+    pad_to_image = None
     if CALIBRATION_PATH.exists() and not arguments.calibrate:
-        calibration = load_calibration(CALIBRATION_PATH)
+        pad_to_image = image_from_pad(load_calibration(CALIBRATION_PATH))
     session = None
-    if calibration is None:
+    if pad_to_image is None:
         session = calibrate.Session(step_started=time.monotonic())
         say(calibrate.PROMPTS["center"])
 
     held: frozenset[str] = frozenset()
+    feet: Feet = (None, None)
+    feet_seen_at = 0.0
     paused = False
     enter = DEFAULT_ENTER
     frames_per_second = 0.0
@@ -148,8 +167,12 @@ def main() -> None:
     try:
         while True:
             frame, captured_at = camera.next_frame()
-            feet = find_feet(landmarker, frame, int(captured_at * 1000))
+            skeleton = find_skeleton(landmarker, frame, int(captured_at * 1000))
             now = time.monotonic()
+            if skeleton is not None:
+                feet, feet_seen_at = feet_of(skeleton), now
+            elif now - feet_seen_at > DROPOUT_SECONDS:
+                feet = (None, None)
 
             wanted: frozenset[str] = frozenset()
             if session is not None:
@@ -159,9 +182,12 @@ def main() -> None:
                 if calibrate.finished(session):
                     calibration = calibrate.result(session)
                     save_calibration(calibration, CALIBRATION_PATH)
+                    pad_to_image = image_from_pad(calibration)
                     session = None
             elif not paused:
-                wanted = arrows_down(calibration, feet, held, enter, enter - HYSTERESIS)
+                wanted = arrows_down(
+                    numpy.linalg.inv(pad_to_image), feet, held, enter, enter - HYSTERESIS
+                )
             send_changes(keyboard, held, wanted)
             held = wanted
             delay_ms = (time.monotonic() - captured_at) * 1000
@@ -170,9 +196,9 @@ def main() -> None:
             last_frame_at = now
 
             image = cv2.flip(frame, 1)
-            if calibration is not None and session is None:
-                draw_zones(image, calibration, held)
-            draw_feet(image, feet)
+            if pad_to_image is not None and session is None:
+                draw_floor(image, pad_to_image, held, enter)
+            draw_skeleton(image, skeleton, feet)
             draw_pad(image, held)
             if session is not None:
                 draw_calibration(image, session, now)
