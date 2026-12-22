@@ -4,20 +4,21 @@ Mark something done only with proof: a passing test, a clean build, a screenshot
 
 ## Now
 
-- First live run: blocked on macOS Camera permission for the terminal (`make run` exits with "Could not open camera 0").
+- Live check of the perspective floor map and full skeleton model (`airddr/zones.py`, `airddr/pose.py`, `airddr/calibrate.py`): not yet seen running; the agent's shell is usually refused the camera, so the user runs `make run`.
 
 ## Next
 
-- Calibrate in front of the camera and check each arrow lights up in the preview.
-- Check the game sees the keys: StepMania/ITGmania may read the keyboard through HID and ignore synthetic presses. Terminal also needs Accessibility permission.
-- Check a lifted foot does not read as a step back; from a low camera the two look alike in the image. Mount the camera high and angled down.
-- Measure real fps and delay on the status line; a 30 fps camera means about 33 ms between looks.
+- Read the status line with a person in view: the full model's delay is unmeasured (budget 33 ms at 30 fps).
+- Watch whether a lifted foot or a jump taps "down": a raised foot projects further back on the floor.
+- Check the game sees the keys: StepMania/ITGmania may read the keyboard through HID and ignore synthetic presses.
 
 ## Open questions
 
 - If StepMania ignores the keys: use a virtual HID keyboard, or switch to a game that takes normal key events?
+- If tracking still drops: try the heavy model, or is the whole body not in frame?
 
 ## Done
 
-- Zone logic, calibration steps and key diffing: `make test` passes 16 tests, `make lint` clean.
-- Pose model loads and runs in about 6 ms per frame on blank frames (no person in view).
+- Pad maths, calibration steps and key diffing: `make test` passes 20 tests, `make lint` clean.
+- Perspective pad drawing renders on a synthetic image.
+- First version ran live once (camera 640x480 at 30 fps); the user found its projection and foot tracking poor, which led to the rework.
