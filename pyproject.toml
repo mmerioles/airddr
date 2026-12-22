@@ -1,0 +1,13 @@
+[project]
+name = "airddr"
+version = "0.1.0"
+description = "play ddr on your floor with just a camera"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "mediapipe",
+    "opencv-python",
+    "pynput",
+]
+
+[tool.ruff]
+line-length = 100
